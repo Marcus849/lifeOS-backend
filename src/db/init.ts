@@ -1,5 +1,9 @@
-import { db, initializeDatabase } from "./database.js";
+import { dropAllTables, initializeDatabase, pool } from "./database.js";
 
-initializeDatabase();
+if (process.argv.includes("--reset")) {
+  await dropAllTables();
+  console.log("LifeOS database tables dropped.");
+}
+await initializeDatabase();
 console.log("LifeOS database initialized.");
-db.close();
+await pool.end();
