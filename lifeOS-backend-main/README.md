@@ -20,6 +20,8 @@ The API listens on `http://localhost:4000` by default. `GET /health` is unauthen
 
 Configuration: `DATABASE_URL` (required), `JWT_SECRET` (at least 32 random characters in production), optional `HOST`, `PORT`, `DATABASE_POOL_SIZE`, `CORS_ORIGIN` (comma-separated origins), and `BODY_LIMIT_MB`.
 
+Each account can have any number of goals.
+
 Initialization applies the existing additive legacy schema, then the versioned migration in `src/db/migrations/001_lifeos_architecture.sql`. The migration uses a ledger and advisory lock, maps current accounts and goals, and imports missions and reflections without awarding duplicate Sparks. It does not drop or reset tables. Back up the database before production rollout.
 
 ## Authentication

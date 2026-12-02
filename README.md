@@ -56,7 +56,7 @@ Send `Authorization: Bearer <token>` to every `/api` route except the auth route
 
 ## Goal and quest journey (Home)
 
-- `POST /api/onboarding` – goal setup: `{ goal, startingPoint, obstacle, constraints? }`. Creates the goal, chapter 1 ("Find the Opportunity"), six quests and the chapter challenge, and returns the journey. Up to 5 active goals.
+- `POST /api/onboarding` – goal setup: `{ goal, startingPoint, obstacle, constraints? }`. Creates the goal, chapter 1 ("Find the Opportunity"), six quests and the chapter challenge, and returns the journey. Accounts can have any number of goals.
 - `GET /api/journey?goalId=` – goal, chapter, `progressPercent`, quests (`state`: `done` | `current` | `locked`) and `completionHistory` (`kind`: `quest` | `chapter`). Defaults to the most recent active goal.
 - `POST /api/journey/quests/:id/complete` – quests unlock in order; the chapter challenge unlocks after the sixth quest.
 - `GET /api/goals`, `PATCH /api/goals/:id` – `{ status: "active" | "completed" | "abandoned" }`

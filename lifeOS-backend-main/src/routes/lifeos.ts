@@ -58,14 +58,20 @@ export async function lifeosRoutes(app: FastifyInstance) {
   app.post("/api/goals", async (request, reply) => {
     const body = parseBody(goalInput, request, reply); if (!body) return;
     const owner = await ownerFor(userId(request));
-    const row = await db.get("INSERT INTO lifeos.goals(owner_id,title,description,starting_point,obstacle,target_date,started_at) VALUES(?,?,?,?,?,?,now()) RETURNING id,title,status,created_at AS \"createdAt\"", owner, body.title, body.description ?? null, body.startingPoint ?? null, body.obstacle ?? null, body.targetDate ?? null);
+    const row = await db.transaction(async () => {
+      return db.get("INSERT INTO lifeos.goals(owner_id,title,description,starting_point,obstacle,target_date,started_at) VALUES(?,?,?,?,?,?,now()) RETURNING id,title,status,created_at AS \"createdAt\"", owner, body.title, body.description ?? null, body.startingPoint ?? null, body.obstacle ?? null, body.targetDate ?? null);
+    });
     return reply.code(201).send(row);
   });
   app.patch("/api/goals/:id/status", async (request, reply) => {
     const body = parseBody(z.object({ status: z.enum(["active", "paused", "completed", "abandoned", "archived"]) }), request, reply); if (!body) return;
     const owner = await ownerFor(userId(request));
-    const result = await db.get("UPDATE lifeos.goals SET status=?::lifeos.goal_status, completed_at=CASE WHEN ?='completed' THEN now() ELSE NULL END,updated_at=now() WHERE id=? AND owner_id=? RETURNING id,status,completed_at AS \"completedAt\"", body.status, body.status, (request.params as { id: string }).id, owner);
-    if (!result) return reply.code(404).send({ error: "goal not found" }); return result;
+    const goalId = (request.params as { id: string }).id;
+    const outcome = await db.transaction(async () => {
+      const result = await db.get("UPDATE lifeos.goals SET status=?::lifeos.goal_status, completed_at=CASE WHEN ?='completed' THEN now() ELSE NULL END,updated_at=now() WHERE id=? AND owner_id=? RETURNING id,status,completed_at AS \"completedAt\"", body.status, body.status, goalId, owner);
+      return result;
+    });
+    if (!outcome) return reply.code(404).send({ error: "goal not found" }); return outcome;
   });
 
   app.post("/api/goals/:id/journey-versions", async (request, reply) => {

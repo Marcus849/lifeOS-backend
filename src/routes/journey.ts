@@ -6,8 +6,6 @@ import { idParam, parseBody, toIso, userId } from "../http.js";
 import { CHAPTER_CHALLENGE_REWARD, QUEST_REWARD, awardRewards, recordActivity } from "../services/progression.js";
 import { CHAPTER_CHALLENGE, buildQuestPlan, goalStatement } from "../services/questPlan.js";
 
-export const MAX_ACTIVE_GOALS = 5;
-
 const onboardingSchema = z.object({
   goal: z.string().trim().min(1).max(300),
   startingPoint: z.string().trim().min(1).max(1000),
@@ -70,10 +68,6 @@ export async function journeyRoutes(app: FastifyInstance) {
     const user = userId(request);
     const plan = buildQuestPlan(body);
     const goalId = await db.transaction(async () => {
-      // Lock the user row so two simultaneous goal setups can't both pass the limit check.
-      await db.run("SELECT 1 FROM users WHERE id = ? FOR UPDATE", user);
-      const active = await db.get("SELECT COUNT(*) AS count FROM goals WHERE user_id = ? AND status = 'active'", user) as { count: number };
-      if (active.count >= MAX_ACTIVE_GOALS) return null;
       const goalId = await db.insert("INSERT INTO goals (user_id, title, description, category) VALUES (?, ?, ?, 'personal')", user, plan.goalTitle, goalStatement(body.goal, body.startingPoint, body.obstacle));
       const assessmentId = await db.insert("INSERT INTO assessments (user_id, goal_id, assessment_type, status, completed_at) VALUES (?, ?, 'goal_setup', 'completed', CURRENT_TIMESTAMP)", user, goalId);
       for (const [index, [question, key]] of onboardingQuestions.entries()) {
@@ -91,7 +85,6 @@ export async function journeyRoutes(app: FastifyInstance) {
       await db.run(insertQuest, user, chapterId, CHAPTER_CHALLENGE.title, CHAPTER_CHALLENGE.focusLabel, plan.goalTitle, CHAPTER_CHALLENGE.reason, plan.steps.length + 1, 1, CHAPTER_CHALLENGE_REWARD.xp, CHAPTER_CHALLENGE_REWARD.gold, "locked");
       return goalId;
     });
-    if (!goalId) return reply.code(409).send({ error: `you can work on at most ${MAX_ACTIVE_GOALS} goals at once; complete or abandon one first` });
     return reply.code(201).send(await buildJourney(user, goalId));
   });
 
@@ -136,16 +129,7 @@ export async function journeyRoutes(app: FastifyInstance) {
     const goalId = idParam(request);
     const goal = goalId ? await db.get("SELECT id, status FROM goals WHERE id = ? AND user_id = ?", goalId, user) as { id: number; status: string } | undefined : undefined;
     if (!goal) return reply.code(404).send({ error: "goal not found" });
-    const updated = await db.transaction(async () => {
-      if (body.status === "active" && goal.status !== "active") {
-        await db.run("SELECT 1 FROM users WHERE id = ? FOR UPDATE", user);
-        const active = await db.get("SELECT COUNT(*) AS count FROM goals WHERE user_id = ? AND status = 'active'", user) as { count: number };
-        if (active.count >= MAX_ACTIVE_GOALS) return false;
-      }
-      await db.run("UPDATE goals SET status = ?, completed_at = CASE WHEN ?::text = 'completed' THEN CURRENT_TIMESTAMP ELSE NULL END WHERE id = ?", body.status, body.status, goal.id);
-      return true;
-    });
-    if (!updated) return reply.code(409).send({ error: `you can work on at most ${MAX_ACTIVE_GOALS} goals at once` });
+    await db.run("UPDATE goals SET status = ?, completed_at = CASE WHEN ?::text = 'completed' THEN CURRENT_TIMESTAMP ELSE NULL END WHERE id = ?", body.status, body.status, goal.id);
     return (await buildJourney(user, goal.id)) ?? { id: goal.id, status: body.status };
   });
 }
