@@ -3,10 +3,17 @@ import { z } from "zod";
 import { db } from "../db/database.js";
 import { authenticate } from "../auth.js";
 import { idParam, parseBody, toIso, todayUtc, userId } from "../http.js";
-import { MISSION_REWARDS, awardRewards, recordActivity } from "../services/progression.js";
+import { MISSION_REWARDS } from "../services/progression.js";
 import { MISSION_RANKS, MISSION_TYPES, type MissionType } from "../types.js";
 
 const DEFAULT_CATEGORY: Record<MissionType, string> = { Task: "ACADEMIC", Habit: "LIFE", Daily: "HEALTH" };
+const STARTER_MISSIONS: Array<{ title: string; type: MissionType; rank: keyof typeof MISSION_REWARDS }> = [
+  { title: "MATH HOMEWORK", type: "Task", rank: "B" },
+  { title: "TAKE OUT TRASH", type: "Habit", rank: "F" },
+  { title: "COLD SHOWER", type: "Daily", rank: "A" },
+  { title: "RETURN LIBRARY BOOK", type: "Task", rank: "A" },
+  { title: "GET A+ ON TEST", type: "Task", rank: "SSS" },
+];
 
 const checklistItem = z.object({ text: z.string().trim().min(1).max(200), completed: z.boolean().optional() });
 const missionFields = {
@@ -66,14 +73,22 @@ async function replaceChecklist(missionId: number, items: z.infer<typeof checkli
 export async function missionRoutes(app: FastifyInstance) {
   app.addHook("preHandler", authenticate);
 
-  app.get("/api/missions", async (request) => {
-    const rows = await db.all("SELECT * FROM missions WHERE user_id = ? ORDER BY id", userId(request)) as MissionRow[];
+  app.get("/api/user-missions", async (request) => {
+    const user = userId(request);
+    await db.transaction(async () => {
+      const initialized = await db.get("INSERT INTO user_mission_state (user_id, defaults_seeded) VALUES (?, TRUE) ON CONFLICT (user_id) DO NOTHING RETURNING user_id", user);
+      if (!initialized) return;
+      for (const mission of STARTER_MISSIONS) {
+        await db.run("INSERT INTO missions (user_id, title, mission_type, category, rank) VALUES (?, ?, ?, ?, ?)", user, mission.title, mission.type, DEFAULT_CATEGORY[mission.type], mission.rank);
+      }
+    });
+    const rows = await db.all("SELECT * FROM missions WHERE user_id = ? ORDER BY id", user) as MissionRow[];
     const missions = await Promise.all(rows.map(serialize));
     // Open missions first, completed ones sink to the bottom (as the missions screen does).
     return [...missions.filter((mission) => !mission.completed), ...missions.filter((mission) => mission.completed)];
   });
 
-  app.post("/api/missions", async (request, reply) => {
+  app.post("/api/user-missions", async (request, reply) => {
     const body = parseBody(createSchema, request, reply);
     if (!body) return;
     const user = userId(request);
@@ -86,7 +101,7 @@ export async function missionRoutes(app: FastifyInstance) {
     return reply.code(201).send(await serialize((await findMission(user, id))!));
   });
 
-  app.patch("/api/missions/:id", async (request, reply) => {
+  app.patch("/api/user-missions/:id", async (request, reply) => {
     const body = parseBody(updateSchema, request, reply);
     if (!body) return;
     const user = userId(request);
@@ -102,39 +117,35 @@ export async function missionRoutes(app: FastifyInstance) {
     return serialize((await findMission(user, mission.id))!);
   });
 
-  app.delete("/api/missions/:id", async (request, reply) => {
+  app.delete("/api/user-missions/:id", async (request, reply) => {
     const mission = await findMission(userId(request), idParam(request));
     if (!mission) return reply.code(404).send({ error: "mission not found" });
     await db.run("DELETE FROM missions WHERE id = ?", mission.id);
     return reply.code(204).send();
   });
 
-  // Press-and-hold toggle on the missions screen. Undoing reverses exactly what was awarded.
-  app.put("/api/missions/:id/completion", async (request, reply) => {
+  // Persist completion for the missions screen. Its UI owns the Sparks reward,
+  // so this endpoint only records the completion state.
+  app.put("/api/user-missions/:id/completion", async (request, reply) => {
     const body = parseBody(completionSchema, request, reply);
     if (!body) return;
     const user = userId(request);
     const missionId = idParam(request);
-    const result = await db.transaction(async () => {
-      // Locked and re-read inside the transaction so a double submit can't award (or reverse) twice.
-      const mission = await findMission(user, missionId, true);
-      if (!mission) return { error: 404 as const };
-      if (isCompleted(mission) === body.completed) return { error: 409 as const };
-      if (body.completed) {
-        const reward = MISSION_REWARDS[mission.rank];
-        await db.run("UPDATE missions SET completed_at = CURRENT_TIMESTAMP, rewarded_xp = ?, rewarded_gold = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", reward.xp, reward.gold, mission.id);
-        await recordActivity(user);
-        return { rewards: await awardRewards(user, reward.xp, reward.gold, "mission", mission.id) };
-      }
-      await db.run("UPDATE missions SET completed_at = NULL, rewarded_xp = 0, rewarded_gold = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?", mission.id);
-      return { rewards: await awardRewards(user, -mission.rewarded_xp, -mission.rewarded_gold, "mission", mission.id) };
-    });
-    if (result.error === 404) return reply.code(404).send({ error: "mission not found" });
-    if (result.error === 409) return reply.code(409).send({ error: body.completed ? "mission already completed" : "mission is not completed" });
-    return { mission: await serialize((await findMission(user, missionId))!), rewards: result.rewards };
+    const mission = await findMission(user, missionId, true);
+    if (!mission) return reply.code(404).send({ error: "mission not found" });
+    if (isCompleted(mission) === body.completed) {
+      return { mission: await serialize(mission) };
+    }
+    await db.run(
+      "UPDATE missions SET completed_at = ?, rewarded_xp = 0, rewarded_gold = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?",
+      body.completed ? new Date().toISOString() : null,
+      mission.id,
+      user,
+    );
+    return { mission: await serialize((await findMission(user, missionId))!) };
   });
 
-  app.post("/api/missions/:id/checklist", async (request, reply) => {
+  app.post("/api/user-missions/:id/checklist", async (request, reply) => {
     const body = parseBody(checklistItem, request, reply);
     if (!body) return;
     const user = userId(request);
@@ -144,7 +155,7 @@ export async function missionRoutes(app: FastifyInstance) {
     return reply.code(201).send(await serialize(mission));
   });
 
-  app.patch("/api/missions/:id/checklist/:itemId", async (request, reply) => {
+  app.patch("/api/user-missions/:id/checklist/:itemId", async (request, reply) => {
     const body = parseBody(checklistUpdateSchema, request, reply);
     if (!body) return;
     const user = userId(request);
@@ -156,7 +167,7 @@ export async function missionRoutes(app: FastifyInstance) {
     return serialize(mission);
   });
 
-  app.delete("/api/missions/:id/checklist/:itemId", async (request, reply) => {
+  app.delete("/api/user-missions/:id/checklist/:itemId", async (request, reply) => {
     const user = userId(request);
     const mission = await findMission(user, idParam(request));
     const deleted = mission ? await db.run("DELETE FROM mission_checklist_items WHERE id = ? AND mission_id = ?", idParam(request, "itemId"), mission.id) : 0;

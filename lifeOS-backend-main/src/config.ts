@@ -12,6 +12,9 @@ export const config = {
   // Postgres connection string, e.g. a Neon database URL.
   databaseUrl: process.env.DATABASE_URL,
   databasePoolSize: Number(process.env.DATABASE_POOL_SIZE || 10),
+  googleClientId: process.env.GOOGLE_CLIENT_ID || "",
+  googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || "",
+  googleRedirectUri: process.env.GOOGLE_REDIRECT_URI || "",
   // Comma-separated list of frontend origins allowed to call the API; unset allows any origin (development only).
   corsOrigin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(",").map((origin) => origin.trim().replace(/\/$/, "")).filter(Boolean) : true,
   // Records, shop items and profile pictures arrive as image data URLs, so requests can be large.

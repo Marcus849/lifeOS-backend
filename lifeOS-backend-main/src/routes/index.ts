@@ -4,6 +4,7 @@ import { userId } from "../http.js";
 import { db } from "../db/database.js";
 import { accountRoutes } from "./account.js";
 import { lifeosRoutes } from "./lifeos.js";
+import { missionRoutes } from "./missions.js";
 
 export async function registerRoutes(app: FastifyInstance) {
   app.get("/health", async () => ({ status: "ok", service: "lifeos-backend" }));
@@ -20,5 +21,6 @@ export async function registerRoutes(app: FastifyInstance) {
   });
 
   await app.register(lifeosRoutes);
+  await app.register(missionRoutes);
   await app.register(accountRoutes);
 }

@@ -20,6 +20,10 @@ The API listens on `http://localhost:4000` by default. `GET /health` is unauthen
 
 Configuration: `DATABASE_URL` (required), `JWT_SECRET` (at least 32 random characters in production), optional `HOST`, `PORT`, `DATABASE_POOL_SIZE`, `CORS_ORIGIN` (comma-separated origins), and `BODY_LIMIT_MB`.
 
+### Google sign-in
+
+For local development, register `http://localhost:8443` as an authorized JavaScript origin and `http://localhost:8443/auth/google/callback` as an authorized redirect URI in Google Cloud. The frontend public client ID and redirect URI belong in the frontend `.env.local`. Put `GOOGLE_CLIENT_ID`, `GOOGLE_REDIRECT_URI`, and the private `GOOGLE_CLIENT_SECRET` in this backend folder's `.env`; never put the secret in a `VITE_` variable. Restart both dev servers after changing environment files.
+
 Each account can have any number of goals.
 
 Initialization applies the existing additive legacy schema, then the versioned migration in `src/db/migrations/001_lifeos_architecture.sql`. The migration uses a ledger and advisory lock, maps current accounts and goals, and imports missions and reflections without awarding duplicate Sparks. It does not drop or reset tables. Back up the database before production rollout.
