@@ -44,6 +44,35 @@ async function availableUsername(base: string) {
   return `${padded}_${crypto.randomBytes(3).toString("hex")}`;
 }
 
+// Remove restrictive child rows before the user's LifeOS owner cascades away.
+// This must run inside the same transaction as deleting the public user row.
+export async function deleteUserOwnedData(userId: number) {
+  const owner = await db.get("SELECT id FROM lifeos.owners WHERE legacy_user_id = ?", userId) as { id: string } | undefined;
+  if (owner) {
+    await db.run("DELETE FROM lifeos.sparks_transactions WHERE owner_id = ?", owner.id);
+    await db.run("DELETE FROM lifeos.mission_completions WHERE mission_id IN (SELECT id FROM lifeos.missions WHERE owner_id = ?)", owner.id);
+    await db.run("DELETE FROM lifeos.main_quest_completions WHERE main_quest_id IN (SELECT q.id FROM lifeos.main_quests q JOIN lifeos.goals g ON g.id = q.goal_id WHERE g.owner_id = ?)", owner.id);
+    await db.run("DELETE FROM lifeos.missions WHERE owner_id = ?", owner.id);
+    await db.run("DELETE FROM lifeos.measurements WHERE owner_id = ?", owner.id);
+    await db.run("DELETE FROM lifeos.measurement_categories WHERE owner_id = ?", owner.id);
+    await db.run("DELETE FROM lifeos.evidence_links WHERE evidence_file_id IN (SELECT id FROM lifeos.evidence_files WHERE owner_id = ?)", owner.id);
+    await db.run("DELETE FROM lifeos.owners WHERE id = ?", owner.id);
+  }
+  await db.run("DELETE FROM ai_analyses WHERE user_id = ?", userId);
+  await db.run("DELETE FROM measurements WHERE user_id = ?", userId);
+  await db.run("DELETE FROM stories WHERE user_id = ?", userId);
+  await db.run("DELETE FROM advisor_blueprints WHERE user_id = ?", userId);
+}
+
+async function discardGuestUser(userId: number) {
+  return db.transaction(async () => {
+    const guest = await db.get("SELECT id FROM users WHERE id = ? AND account_status = 'guest' FOR UPDATE", userId);
+    if (!guest) return false;
+    await deleteUserOwnedData(userId);
+    return Boolean(await db.run("DELETE FROM users WHERE id = ? AND account_status = 'guest'", userId));
+  });
+}
+
 // Two requests can pass the "already exists" checks at once; the unique index then rejects the second one.
 async function uniqueAccount<T>(reply: FastifyReply, work: () => Promise<T>) {
   try {
@@ -160,7 +189,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
           let guestDataDiscarded = false;
           if (currentUser && currentUser.id !== linked.id) {
             if (currentUser.account_status === "guest") {
-              if (!await db.run("DELETE FROM users WHERE id = ? AND account_status = 'guest'", currentUser.id)) {
+              if (!await discardGuestUser(currentUser.id)) {
                 throw new GoogleAuthError(409, "Your guest session changed during sign-in. No account data was deleted; please try again.");
               }
               guestDataDiscarded = true;
@@ -174,7 +203,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
           let guestDataDiscarded = false;
           if (currentUser && currentUser.id !== emailUser.id) {
             if (currentUser.account_status === "guest") {
-              if (!await db.run("DELETE FROM users WHERE id = ? AND account_status = 'guest'", currentUser.id)) {
+              if (!await discardGuestUser(currentUser.id)) {
                 throw new GoogleAuthError(409, "Your guest session changed during sign-in. No account data was deleted; please try again.");
               }
               guestDataDiscarded = true;
@@ -276,7 +305,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
 
     let guestDataDiscarded = false;
     if (currentUser?.id !== user.id && currentUser?.account_status === "guest") {
-      guestDataDiscarded = Boolean(await db.run("DELETE FROM users WHERE id = ? AND account_status = 'guest'", currentUser.id));
+      guestDataDiscarded = await discardGuestUser(currentUser.id);
     }
     return {
       user: publicUser(user),

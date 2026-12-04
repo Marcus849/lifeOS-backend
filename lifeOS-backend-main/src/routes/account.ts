@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { db } from "../db/database.js";
-import { authenticate } from "../auth.js";
+import { authenticate, deleteUserOwnedData } from "../auth.js";
 import { parseBody, userId } from "../http.js";
 
 const deleteSchema = z.object({ password: z.string().optional() });
@@ -52,23 +52,7 @@ export async function accountRoutes(app: FastifyInstance) {
       return reply.code(403).send({ error: "confirm your password to delete this account" });
     }
     await db.transaction(async () => {
-      const owner = await db.get("SELECT id FROM lifeos.owners WHERE legacy_user_id=?", user) as { id: string } | undefined;
-      if (owner) {
-        // Remove immutable reward rows before their protected completion sources.
-        await db.run("DELETE FROM lifeos.sparks_transactions WHERE owner_id=?", owner.id);
-        await db.run("DELETE FROM lifeos.mission_completions WHERE mission_id IN (SELECT id FROM lifeos.missions WHERE owner_id=?)", owner.id);
-        await db.run("DELETE FROM lifeos.main_quest_completions WHERE main_quest_id IN (SELECT id FROM lifeos.main_quests WHERE goal_id IN (SELECT id FROM lifeos.goals WHERE owner_id=?))", owner.id);
-        await db.run("DELETE FROM lifeos.missions WHERE owner_id=?", owner.id);
-        await db.run("DELETE FROM lifeos.measurements WHERE owner_id=?", owner.id);
-        await db.run("DELETE FROM lifeos.measurement_categories WHERE owner_id=?", owner.id);
-        await db.run("DELETE FROM lifeos.evidence_links WHERE evidence_file_id IN (SELECT id FROM lifeos.evidence_files WHERE owner_id=?)", owner.id);
-        await db.run("DELETE FROM lifeos.owners WHERE id=?", owner.id);
-      }
-      // Rows that reference other user-owned rows without ON DELETE CASCADE must go first.
-      await db.run("DELETE FROM ai_analyses WHERE user_id = ?", user);
-      await db.run("DELETE FROM measurements WHERE user_id = ?", user);
-      await db.run("DELETE FROM stories WHERE user_id = ?", user);
-      await db.run("DELETE FROM advisor_blueprints WHERE user_id = ?", user);
+      await deleteUserOwnedData(user);
       await db.run("DELETE FROM users WHERE id = ?", user);
     });
     return reply.code(204).send();
