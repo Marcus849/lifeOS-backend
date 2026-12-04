@@ -1,0 +1,9 @@
+[build]
+  base = "lifeOS-backend-main"
+  command = "npm run build"
+  publish = "public"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+  included_files = ["dist/db/schema.sql", "dist/db/migrations/**/*.sql"]

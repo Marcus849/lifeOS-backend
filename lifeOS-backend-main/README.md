@@ -24,6 +24,22 @@ Configuration: `DATABASE_URL` (required), `JWT_SECRET` (at least 32 random chara
 
 For local development, register `http://localhost:8443` as an authorized JavaScript origin and `http://localhost:8443/auth/google/callback` as an authorized redirect URI in Google Cloud. The frontend public client ID and redirect URI belong in the frontend `.env.local`. Put `GOOGLE_CLIENT_ID`, `GOOGLE_REDIRECT_URI`, and the private `GOOGLE_CLIENT_SECRET` in this backend folder's `.env`; never put the secret in a `VITE_` variable. Restart both dev servers after changing environment files.
 
+### Deploy the API on Netlify
+
+The Vite frontend is static; it cannot run this Fastify API or safely exchange Google authorization codes on its own. This repository includes a Netlify Function wrapper around the existing Fastify app, so the API can run in Netlify without copying the auth route or choosing a separate API host. The wrapper serves the existing API routes under `/api/*` and `/health`.
+
+Create a second Netlify site from this backend repository. Keep the repository root as the site's root; the root `netlify.toml` sets the build base to `lifeOS-backend-main`. Add these variables to the new API site's Netlify environment settings, scoped to **All scopes** and the contexts you will deploy:
+
+- `DATABASE_URL` — the existing Neon PostgreSQL connection string
+- `JWT_SECRET` — a random secret of at least 32 characters
+- `GOOGLE_CLIENT_ID` — the same Web OAuth client ID used by the frontend
+- `GOOGLE_CLIENT_SECRET` — the matching private secret; never add a `VITE_` prefix
+- `GOOGLE_REDIRECT_URI` — `https://lifeos5123.netlify.app/auth/google/callback` for the production frontend
+- `CORS_ORIGIN` — `https://lifeos5123.netlify.app`
+- `DATABASE_POOL_SIZE` — `2`
+
+After the API site deploys, verify `https://<api-site>.netlify.app/health` returns `{"status":"ok","service":"lifeos-backend"}`. Then set `VITE_API_BASE_URL` on the frontend Netlify site to `https://<api-site>.netlify.app` and redeploy the frontend. Keep `VITE_GOOGLE_CLIENT_ID` and `VITE_GOOGLE_REDIRECT_URI` on the frontend site; use the callback URL above. The callback URL must also be listed as an authorized redirect URI on the same Google Web OAuth client.
+
 Each account can have any number of goals.
 
 Initialization applies the existing additive legacy schema, then the versioned migration in `src/db/migrations/001_lifeos_architecture.sql`. The migration uses a ledger and advisory lock, maps current accounts and goals, and imports missions and reflections without awarding duplicate Sparks. It does not drop or reset tables. Back up the database before production rollout.
