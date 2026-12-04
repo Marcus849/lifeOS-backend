@@ -220,7 +220,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
       if (error instanceof GoogleAuthError) return reply.code(error.statusCode).send({ error: error.message });
       if ((error as { code?: string }).code === "23505") return reply.code(409).send({ error: "This Google account is already linked. Please try signing in again." });
       request.log.error({ err: error }, "Google sign-in failed while linking the LifeOS account");
-      return reply.code(500).send({ error: "Google sign-in could not be completed. Your existing progress is unchanged." });
+      return reply.code(500).send({ error: "Google verified your account, but LifeOS could not save it. Your existing progress is unchanged. Check the backend terminal for the database error." });
     }
   });
 
