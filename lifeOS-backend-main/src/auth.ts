@@ -77,8 +77,19 @@ export async function registerAuthRoutes(app: FastifyInstance) {
     if (!config.googleClientId || !config.googleClientSecret || !config.googleRedirectUri) {
       return reply.code(503).send({ error: "Google sign-in is not configured on the LifeOS backend." });
     }
-    const body = parseBody(z.object({ code: z.string().min(1), state: z.string().min(1) }), request, reply);
+    const body = parseBody(z.object({ code: z.string().min(1), state: z.string().min(1), redirectUri: z.url().optional() }), request, reply);
     if (!body) return;
+
+    let redirectUri = config.googleRedirectUri;
+    if (body.redirectUri && body.redirectUri !== config.googleRedirectUri) {
+      const requestOrigin = typeof request.headers.origin === "string" ? request.headers.origin.replace(/\/$/, "") : "";
+      const allowedOrigins = Array.isArray(config.corsOrigin) ? config.corsOrigin : [];
+      const expectedRedirectUri = requestOrigin ? `${requestOrigin}/auth/google/callback` : "";
+      if (!allowedOrigins.includes(requestOrigin) || body.redirectUri !== expectedRedirectUri) {
+        return reply.code(400).send({ error: "Google sign-in callback does not match this app origin." });
+      }
+      redirectUri = body.redirectUri;
+    }
 
     const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
       method: "POST",
@@ -87,7 +98,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
         code: body.code,
         client_id: config.googleClientId,
         client_secret: config.googleClientSecret,
-        redirect_uri: config.googleRedirectUri,
+        redirect_uri: redirectUri,
         grant_type: "authorization_code",
       }),
     }).catch(() => null);
