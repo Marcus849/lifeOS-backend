@@ -1,32 +1,33 @@
 # LifeOS Backend
 
-A standalone Fastify + PostgreSQL API for LifeOS (the hosted database is on Neon).
+Fastify + TypeScript + PostgreSQL API. It retains the existing local account and JWT authentication while adding the approved LifeOS domain in a separate PostgreSQL `lifeos` schema. Legacy `public` tables are kept for migration and export; new endpoints read and write the UUID-based schema.
 
-## Requirements
+## Requirements and startup
 
-- Node.js 20+
-- npm 10+ (pnpm also works)
-- A PostgreSQL database, e.g. a free [Neon](https://neon.tech) project
+- Node.js 20 or newer
+- npm 10 or newer
+- PostgreSQL 15 or newer
 
-## Start independently
-
-```bash
-cp .env.example .env   # then set DATABASE_URL to your Postgres connection string
-npm install
+```powershell
+Copy-Item .env.example .env
+# Set DATABASE_URL and JWT_SECRET in .env
+npm ci
 npm run db:init
 npm run dev
 ```
 
-The API listens on `http://localhost:4000` by default. The health check is `GET /health`.
+The API listens on `http://localhost:4000` by default. `GET /health` is unauthenticated. `npm run build` creates `dist` and copies the schema and migration assets; `npm start` runs the compiled server.
 
-For a production-style run:
+Configuration: `DATABASE_URL` (required), `JWT_SECRET` (at least 32 random characters in production), optional `HOST`, `PORT`, `DATABASE_POOL_SIZE`, `CORS_ORIGIN` (comma-separated origins), and `BODY_LIMIT_MB`.
 
-```bash
-npm run build
-npm start
-```
+### Google sign-in
 
-The API connects to the Postgres database in `DATABASE_URL`. Starting the server or running `npm run db:init` creates any missing tables and seeds the catalog (levels, titles, classes, abilities, shop items, side quests). `npm run db:reset` drops every table in the database's `public` schema, including all user data, and starts fresh. `DATABASE_POOL_SIZE` (default 10) caps the number of connections.
+For local development, register `http://localhost:8443` as an authorized JavaScript origin and `http://localhost:8443/auth/google/callback` as an authorized redirect URI in Google Cloud. The frontend public client ID and redirect URI belong in the frontend `.env.local`. Put `GOOGLE_CLIENT_ID`, `GOOGLE_REDIRECT_URI`, and the private `GOOGLE_CLIENT_SECRET` in this backend folder's `.env`; never put the secret in a `VITE_` variable. Restart both dev servers after changing environment files.
+
+
+Each account can have any number of goals.
+
+Initialization applies the existing additive legacy schema, then the versioned migration in `src/db/migrations/001_lifeos_architecture.sql`. The migration uses a ledger and advisory lock, maps current accounts and goals, and imports missions and reflections without awarding duplicate Sparks. It does not drop or reset tables. Back up the database before production rollout.
 
 ## Deployment
 
@@ -41,76 +42,54 @@ On the host, set:
 
 Build with `npm install && npm run build`, start with `npm start`. The frontend then calls the API at the host's URL (e.g. via a `VITE_API_URL` environment variable in Netlify).
 
-## Accounts
+## Authentication
 
-Send `Authorization: Bearer <token>` to every `/api` route except the auth routes below.
+The service continues to use the existing local email/password and guest account flows. Pass `Authorization: Bearer <token>` to authenticated routes.
 
-- `POST /api/auth/guest` – start as a guest immediately (`{ displayName? }`)
-- `POST /api/auth/upgrade` – turn the current guest into a full account, keeping all progress (`{ email, password, username? }`)
-- `POST /api/auth/register` – `{ email, password, username?, displayName? }`
-- `POST /api/auth/login` – `{ email, password }`
+- `POST /api/auth/guest` — `{ displayName? }`
+- `POST /api/auth/register` — `{ email, password, username?, displayName? }`
+- `POST /api/auth/login` — `{ email, password }`
+- `POST /api/auth/upgrade` — upgrade the signed-in guest while preserving its data
 - `GET /api/auth/me`
-- `PATCH /api/auth/account` – change email or password (`{ currentPassword, email?, newPassword? }`)
-- `GET /api/account/export` – download all of the user's data as JSON
-- `DELETE /api/account` – permanently delete the account (`{ password }`, not needed for guests)
+- `PATCH /api/auth/account`
+- `GET /api/account/export` — exports legacy and LifeOS data
+- `DELETE /api/account` — deletes the signed-in account and its data (registered accounts must provide their password)
 
-## Goal and quest journey (Home)
+Existing accounts are associated with a UUID owner in `lifeos.owners`; clients continue to authenticate with their existing token. New accounts receive an owner record during provisioning.
 
-- `POST /api/onboarding` – goal setup: `{ goal, startingPoint, obstacle, constraints? }`. Creates the goal, chapter 1 ("Find the Opportunity"), six quests and the chapter challenge, and returns the journey. Accounts can have any number of goals.
-- `GET /api/journey?goalId=` – goal, chapter, `progressPercent`, quests (`state`: `done` | `current` | `locked`) and `completionHistory` (`kind`: `quest` | `chapter`). Defaults to the most recent active goal.
-- `POST /api/journey/quests/:id/complete` – quests unlock in order; the chapter challenge unlocks after the sixth quest.
-- `GET /api/goals`, `PATCH /api/goals/:id` – `{ status: "active" | "completed" | "abandoned" }`
-- `GET /api/dashboard` – profile summary plus the current journey (`null` before goal setup)
+## LifeOS API
 
-## Missions
+All routes below require authentication. UUIDs are returned as strings.
 
-- `GET /api/missions`, `POST /api/missions`, `PATCH /api/missions/:id`, `DELETE /api/missions/:id`
-  - `{ title, type: "Task" | "Habit" | "Daily", rank: "F" | "D" | "C" | "B" | "A" | "S" | "SSS", notes?, category?, dueDate? (YYYY-MM-DD, Tasks only), checklist?: [{ text, completed? }] }`
-- `PUT /api/missions/:id/completion` – `{ completed: boolean }`. Awards XP and coins by rank; undoing reverses them. Dailies reset each UTC day.
-- `POST /api/missions/:id/checklist`, `PATCH|DELETE /api/missions/:id/checklist/:itemId`
+- Goals: `GET|POST /api/goals`; `PATCH /api/goals/:id/status` with `{ status }`.
+- Onboarding: `POST /api/onboarding` with `{ goal, startingPoint?, obstacle?, motivation?, constraints? }`. This creates the goal and onboarding response; journey generation is a separate step.
+- Journey: `GET /api/journey?goalId=`; `POST /api/goals/:id/journey-versions`; `GET /api/goals/:id/journey-versions`; `POST /api/goals/:id/journey-versions/:versionId/approve|reject`.
+- Journey version proposal body: `{ provider?, model?, promptVersion?, changeSummary?, mainQuest: { title, description?, instructions? }, chapters: [{ key, title, description?, instructions?, weight?, milestones: [{ key, title, description?, instructions?, weight? }] }] }`. Proposals remain inactive until approved. Stable chapter keys retain chapter IDs when a new version is approved; journey JSON snapshots remain stored for history.
+- Milestones and chapters: `POST /api/milestones/:id/complete`; `POST /api/chapters/:id/complete` (only available milestones or chapters with all missions complete can be completed).
+- Missions: `GET /api/missions?goalId=`; `POST /api/missions` with `{ goalId, chapterId?, milestoneId?, title, description?, instructions?, type: "task"|"habit", difficulty?: "easy"|"medium"|"hard"|"very_hard", frequency?, dueDate? }`; `PATCH /api/missions/:id` accepts mission fields and active/paused/archived status; `GET /api/missions/:id/completions` returns completion and reward history.
+- Completions: `POST /api/missions/:id/completions` with `{ idempotencyKey, note? }`; `POST /api/missions/completions/:id/reverse` with `{ idempotencyKey, note? }`. Both operations are transactional and write completion/reversal history, Sparks transactions and journey events.
+- Main quest: `POST /api/goals/:id/main-quest/completions` with `{ idempotencyKey, note? }`.
+- Main quest reversal: `POST /api/goals/:goalId/main-quest/completions/:completionId/reverse` with `{ idempotencyKey, note? }`.
+- Main quest reversal: `POST /api/goals/:goalId/main-quest/completions/:completionId/reverse` with `{ idempotencyKey, note? }`.
+- Achievements: `POST /api/achievements` with `{ goalId?, title, description?, achievementType?, idempotencyKey }`.
+- Sparks and levels: `GET /api/sparks` returns the signed-in owner's ledger total, current level, and recent transactions. Default rewards and level thresholds are seeded by the migration in `lifeos.spark_reward_rules` and `lifeos.level_definitions`.
+- Reward configuration: `GET /api/spark-reward-rules`; `PUT /api/spark-reward-rules` with `{ rewardType, difficulty?, amount, isActive? }` stores an owner override.
+- Measurements: `GET|POST /api/measurement-categories`; `PATCH|DELETE /api/measurement-categories/:id` (delete archives); `GET|POST /api/measurements`; `POST /api/measurements/:id/readings`. Responses include current minus starting value and chronological readings.
+- Records: `GET /api/records` combines reflections, memories, and achievements; `GET|POST /api/reflections`; `GET /api/reflections/prompts`; `GET|POST /api/memories`.
+- Progress: `GET /api/goals/:id/progress` returns weighted chapter progress, milestone/mission counts, and chapter summaries. Chapters with milestones use their milestone weights; chapters without milestones use completed mission count. A chapter with no milestones and no missions has zero progress.
+- Progress history: `POST /api/goals/:id/progress/snapshots` records a snapshot; `GET /api/goals/:id/progress/history` retrieves the latest 365 snapshots.
+- Evidence metadata: `POST /api/evidence/files`, `POST /api/evidence/files/:id/links`, and `GET /api/evidence/files/:id` provide owner-scoped metadata and record links. They do not upload or serve the private file itself.
+- Profile/dashboard: `GET|PATCH /api/profile`; `GET /api/dashboard`.
 
-## Records and reflections
+## Data and implementation notes
 
-- `GET /api/records` – `{ signupDate, records }`
-- `POST /api/records` – `{ date, title, mode: "TEXT" | "IMAGE", description? (required for TEXT), image? (required for IMAGE), icon? }`
-- `DELETE /api/records/:id`
-- `GET /api/reflections`, `POST /api/reflections`, `PATCH /api/reflections/:id`, `DELETE /api/reflections/:id`
-  - `{ kind: "reflection" | "evidence", title, body, prompt?, relatedQuest? }`
-- `GET /api/reflections/prompts`
+- New tables and enums live in PostgreSQL schema `lifeos` to avoid colliding with deployed `public.profiles`, `public.goals`, `public.missions`, `public.measurements`, and `public.reflections`.
+- Existing shop, side-quest, coach, XP, coin, and inventory routes are no longer registered. Their legacy tables are retained for export and historical data preservation; the old catalog seeder is no longer run.
+- `POST /api/goals/:id/journey-versions` stores generated content supplied to this backend. This repository has no configured AI provider or credentials, so a caller must generate the content and pass provider/model metadata; generation itself is not performed here.
+- The project does not use Supabase Storage or another object store. Evidence metadata and link tables exist in the schema, but private upload/download or signed URL routes require a storage provider and are not implemented in this checkout. Do not put private files in public URLs or base64 fields.
+- The API uses server-side owner checks. It does not use Supabase Auth or database RLS; `owners.auth_user_id` is reserved for a future Supabase migration.
+- Legacy goals, missions, and reflections are migrated. Old XP/coin ledgers, images embedded in legacy records, assessments, and old quest story structures remain in legacy tables and account exports; they are not converted into Sparks or silently discarded.
 
-Images are sent as base64 `data:image/...` URLs (or http(s) URLs), up to `BODY_LIMIT_MB` per request.
+## Frontend changes
 
-## Shop
-
-- `GET /api/shop` – coin balance and the `FEATURED`, `ALL`, `ITEMS`, `ARMOR` and `PERSONAL` sections
-- `POST /api/shop/items` – create a personal reward item (`{ name, description, price, image? }`)
-- `DELETE /api/shop/items/:id` – remove one of your personal items
-- `POST /api/shop/items/:id/purchase` – `{ quantity? }`; returns `402` if you don't have enough coins
-
-## Profile and settings
-
-- `GET /api/profile` – name, picture, level/XP/rank, coins, HP/MP, title, class, streak, stats, growth points, ability and inventory slots, favorites
-- `PATCH /api/profile` – `{ displayName?, profileImage?, titleId?, classId? }`
-- `GET /api/profile/catalog` – titles, classes, abilities, and owned inventory
-- `POST /api/profile/stats/:stat` – spend growth points on `mind`, `body`, `will`, `spirit` or `influence` (`{ amount? }`)
-- `PUT /api/profile/ability-slots/:slot` (0–2), `PUT /api/profile/inventory-slots/:slot` (0–4) – `{ id | null }`; inventory slots need an owned item
-- `PUT /api/profile/favorites` – `{ type: "ability" | "item", id, favorite }`
-- `GET /api/settings`, `PATCH /api/settings` – font, language, timeZone, soundEnabled, notificationsEnabled, dailyReminder, reducedMotion
-
-## AI coach and side quests
-
-- `GET /api/coach/messages`, `POST /api/coach/messages` (`{ text }`), `DELETE /api/coach/messages`. Replies are rule-based for now; `coachReply` in `src/routes/coach.ts` is where to plug in an AI service.
-- `GET /api/side-quests`, `POST /api/side-quests/:slug/accept`, `POST /api/side-quests/:slug/complete` (`{ response }`)
-
-## Progression
-
-Quests award 100 XP / 40 coins, the chapter challenge 300 XP / 150 coins, side quests their listed XP, and missions scale with rank (F: 10 XP / 5 coins up to SSS: 150 XP / 60 coins). Level thresholds live in the `levels` table, and each level-up grants growth points. Any completion counts toward the daily streak.
-
-## Code layout
-
-- `src/server.ts` – Fastify setup
-- `src/auth.ts` – accounts and the `authenticate` hook
-- `src/routes/` – one module per screen (journey, missions, records, shop, profile, coach, side quests, account)
-- `src/services/progression.ts` – XP, coins, level-ups, streaks, new-user setup
-- `src/services/questPlan.ts` – builds the quest path from the goal-setup answers (mirrors the frontend's `getQuestData`)
-- `src/db/` – schema, column migrations and catalog seed data
+The frontend must switch to UUID IDs, new request/response fields, the proposed journey approval flow, mission completion/reversal endpoints, and Sparks/level fields. Remove calls to shop, side quests, coach, inventory, stats, XP, and coin endpoints. The frontend source is not present in this checkout, so its compatibility has not been verified here.

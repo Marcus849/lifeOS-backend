@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "npm --prefix lifeOS-backend-main run dev",
-    "build": "npm --prefix lifeOS-backend-main run build",
-    "start": "npm --prefix lifeOS-backend-main start",
-    "db:init": "npm --prefix lifeOS-backend-main run db:init"
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc -p tsconfig.json && node scripts/copy-db-assets.mjs",
+    "start": "node dist/server.js",
+    "db:init": "tsx src/db/init.ts"
   },
   "dependencies": {
     "@fastify/cors": "^11.0.0",
